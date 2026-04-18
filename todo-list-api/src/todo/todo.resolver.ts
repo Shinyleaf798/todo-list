@@ -15,8 +15,21 @@ export class TodoResolver {
     return this.todoService.findOne(id);
   }
 
+  @Query('tags')
+  findTags() {
+    return this.todoService.findTags();
+  }
+
   @Mutation('createTodo')
-  create(@Args('input') input: { title: string; description?: string | null }) {
+  create(
+    @Args('input')
+    input: {
+      title: string;
+      description?: string | null;
+      tagId?: number | null;
+      urgent?: boolean | null;
+    },
+  ) {
     return this.todoService.create(input);
   }
 
@@ -28,6 +41,8 @@ export class TodoResolver {
       title?: string | null;
       description?: string | null;
       completed?: boolean | null;
+      tagId?: number | null;
+      urgent?: boolean | null;
     },
   ) {
     return this.todoService.update(id, input);
@@ -36,5 +51,15 @@ export class TodoResolver {
   @Mutation('deleteTodo')
   remove(@Args('id') id: number) {
     return this.todoService.remove(id);
+  }
+
+  @Mutation('createTag')
+  createTag(@Args('input') input: { name: string }) {
+    return this.todoService.createTag(input);
+  }
+
+  @Mutation('deleteTag')
+  removeTag(@Args('id') id: number) {
+    return this.todoService.removeTag(id);
   }
 }

@@ -1,28 +1,52 @@
+scalar DateTime
+
 type Todo {
   id: Int!
   title: String!
   description: String
   completed: Boolean!
+  urgent: Boolean!
+  completedAt: DateTime
+  createdAt: DateTime!
+  tag: Tag
+  tagId: Int
+}
+
+type Tag {
+  id: Int!
+  name: String!
+  createdAt: DateTime!
 }
 
 input CreateTodoInput {
   title: String!
   description: String
+  tagId: Int
+  urgent: Boolean
 }
 
 input UpdateTodoInput {
   title: String
   description: String
   completed: Boolean
+  tagId: Int
+  urgent: Boolean
+}
+
+input CreateTagInput {
+  name: String!
 }
 
 type Query {
   todos: [Todo!]!
   todo(id: Int!): Todo
+  tags: [Tag!]!
 }
 
 type Mutation {
   createTodo(input: CreateTodoInput!): Todo!
   updateTodo(id: Int!, input: UpdateTodoInput!): Todo!
   deleteTodo(id: Int!): Todo!
+  createTag(input: CreateTagInput!): Tag!
+  deleteTag(id: Int!): Tag!
 }

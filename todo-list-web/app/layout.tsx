@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import './globals.css';
 
 export const metadata: Metadata = {
   title: 'Todo List',
@@ -11,8 +12,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" style={{ background: '#101010' }}>
-      <body style={{ margin: 0, background: '#101010' }}>{children}</body>
+    <html lang="en">
+      <body>{children}</body>
     </html>
   );
 }

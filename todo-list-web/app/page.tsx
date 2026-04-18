@@ -1,82 +1,115 @@
 'use client';
 
 import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { ActionBar } from './components/ActionBar';
+import { ConfirmModal } from './components/ConfirmModal';
+import { DashboardHeader } from './components/DashboardHeader';
+import { Sidebar } from './components/Sidebar';
+import { TagManager } from './components/TagManager';
+import { TaskBoard } from './components/TaskBoard';
+import { TaskEditor } from './components/TaskEditor';
+import { graphqlRequest } from './lib/graphql';
+import type { DraftTodo, Tag, TaskView, TaskViewItem, Todo } from './types';
 
-type Todo = {
-  id: number;
-  title: string;
-  description: string | null;
-  completed: boolean;
+const EMPTY_DRAFT: DraftTodo = {
+  title: '',
+  description: '',
+  completed: false,
+  urgent: false,
+  tagId: null,
 };
-
-type DraftTodo = {
-  title: string;
-  description: string;
-  completed: boolean;
-};
-
-const GRAPHQL_URL = 'http://localhost:3000/graphql';
-
-async function graphqlRequest<T>(
-  query: string,
-  variables?: Record<string, unknown>,
-): Promise<T> {
-  const response = await fetch(GRAPHQL_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, variables }),
-  });
-  const result = await response.json();
-
-  if (!response.ok || result.errors?.length) {
-    throw new Error(result.errors?.[0]?.message ?? 'GraphQL request failed');
-  }
-
-  return result.data;
-}
 
 export default function Home() {
   const [todos, setTodos] = useState<Todo[]>([]);
+  const [tags, setTags] = useState<Tag[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [draft, setDraft] = useState<DraftTodo>({
-    title: '',
-    description: '',
-    completed: false,
-  });
+  const [draft, setDraft] = useState<DraftTodo>(EMPTY_DRAFT);
   const [isAdding, setIsAdding] = useState(false);
+  const [isAddingTag, setIsAddingTag] = useState(false);
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [tagToDelete, setTagToDelete] = useState<Tag | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [tagName, setTagName] = useState('');
   const [error, setError] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [activeView, setActiveView] = useState<TaskView>('all');
 
   const selectedTodo = useMemo(
     () => todos.find((todo) => todo.id === selectedId) ?? null,
     [selectedId, todos],
   );
 
+  const visibleTodos = useMemo(() => {
+    const normalizedSearch = searchTerm.trim().toLowerCase();
+
+    if (!normalizedSearch) {
+      return todos;
+    }
+
+    return todos.filter((todo) =>
+      todo.title.toLowerCase().includes(normalizedSearch),
+    );
+  }, [searchTerm, todos]);
+
+  const taskViews: TaskViewItem[] = [
+    { id: 'all', title: 'All Task', todos: visibleTodos },
+    {
+      id: 'progress',
+      title: 'In Progress',
+      todos: visibleTodos.filter((todo) => !todo.completed),
+    },
+    {
+      id: 'complete',
+      title: 'Task Complete',
+      todos: visibleTodos.filter((todo) => todo.completed),
+    },
+    {
+      id: 'urgent',
+      title: 'Urgent',
+      todos: visibleTodos.filter((todo) => todo.urgent),
+    },
+  ];
+  const activeTaskView =
+    taskViews.find((taskView) => taskView.id === activeView) ?? taskViews[0];
+  const emptyTaskText = loading
+    ? 'Loading tasks...'
+    : searchTerm.trim()
+      ? `No matching ${activeTaskView.title.toLowerCase()} tasks.`
+      : `No ${activeTaskView.title.toLowerCase()} tasks.`;
+
   async function loadTodos() {
     setLoading(true);
     setError('');
 
     try {
-      const data = await graphqlRequest<{ todos: Todo[] }>(`
+      const data = await graphqlRequest<{ todos: Todo[]; tags: Tag[] }>(`
         query {
+          tags {
+            id
+            name
+            createdAt
+          }
           todos {
             id
             title
             description
             completed
+            urgent
+            completedAt
+            createdAt
+            tagId
+            tag {
+              id
+              name
+              createdAt
+            }
           }
         }
       `);
 
       setTodos(data.todos);
-
-      const nextTodo =
-        data.todos.find((todo) => todo.id === selectedId) ?? data.todos[0];
-
-      if (nextTodo && !isAdding) {
-        selectTodo(nextTodo);
-      }
+      setTags(data.tags);
     } catch (requestError) {
       setError(
         requestError instanceof Error ? requestError.message : 'Unable to load todos',
@@ -93,18 +126,44 @@ export default function Home() {
 
   function selectTodo(todo: Todo) {
     setIsAdding(false);
+    setIsDeleteModalOpen(false);
+    setTagToDelete(null);
     setSelectedId(todo.id);
     setDraft({
       title: todo.title,
       description: todo.description ?? '',
       completed: todo.completed,
+      urgent: todo.urgent,
+      tagId: todo.tagId,
     });
   }
 
   function startAdd() {
     setIsAdding(true);
+    setIsDeleteModalOpen(false);
+    setTagToDelete(null);
     setSelectedId(null);
-    setDraft({ title: '', description: '', completed: false });
+    setDraft({
+      ...EMPTY_DRAFT,
+      tagId: tags[0]?.id ?? null,
+    });
+    setError('');
+  }
+
+  function toggleAddTask() {
+    if (isAdding) {
+      closeTaskEditor();
+      return;
+    }
+
+    startAdd();
+  }
+
+  function closeTaskEditor() {
+    setIsAdding(false);
+    setSelectedId(null);
+    setIsDeleteModalOpen(false);
+    setDraft(EMPTY_DRAFT);
     setError('');
   }
 
@@ -128,6 +187,15 @@ export default function Home() {
               title
               description
               completed
+              urgent
+              completedAt
+              createdAt
+              tagId
+              tag {
+                id
+                name
+                createdAt
+              }
             }
           }
         `,
@@ -135,12 +203,15 @@ export default function Home() {
           input: {
             title: draft.title,
             description: draft.description.trim() || null,
+            tagId: draft.tagId,
+            urgent: draft.urgent,
           },
         },
       );
 
       setTodos((currentTodos) => [...currentTodos, data.createTodo]);
-      selectTodo(data.createTodo);
+      setSelectedId(null);
+      setDraft(EMPTY_DRAFT);
     } catch (requestError) {
       setError(
         requestError instanceof Error ? requestError.message : 'Unable to create todo',
@@ -172,6 +243,15 @@ export default function Home() {
               title
               description
               completed
+              urgent
+              completedAt
+              createdAt
+              tagId
+              tag {
+                id
+                name
+                createdAt
+              }
             }
           }
         `,
@@ -181,6 +261,8 @@ export default function Home() {
             title: draft.title,
             description: draft.description.trim() || null,
             completed: draft.completed,
+            tagId: draft.tagId,
+            urgent: draft.urgent,
           },
         },
       );
@@ -194,6 +276,95 @@ export default function Home() {
     } catch (requestError) {
       setError(
         requestError instanceof Error ? requestError.message : 'Unable to update todo',
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleCreateTag(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (!tagName.trim()) {
+      setError('Tag name must not be empty');
+      return;
+    }
+
+    setSaving(true);
+    setError('');
+
+    try {
+      const data = await graphqlRequest<{ createTag: Tag }>(
+        `
+          mutation CreateTag($input: CreateTagInput!) {
+            createTag(input: $input) {
+              id
+              name
+              createdAt
+            }
+          }
+        `,
+        { input: { name: tagName } },
+      );
+
+      setTags((currentTags) =>
+        [...currentTags, data.createTag].sort((leftTag, rightTag) =>
+          leftTag.name.localeCompare(rightTag.name),
+        ),
+      );
+      setDraft((currentDraft) => ({
+        ...currentDraft,
+        tagId: data.createTag.id,
+      }));
+      setTagName('');
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error ? requestError.message : 'Unable to create tag',
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteTag() {
+    if (!tagToDelete) {
+      return;
+    }
+
+    setSaving(true);
+    setError('');
+
+    try {
+      await graphqlRequest<{ deleteTag: Tag }>(
+        `
+          mutation DeleteTag($id: Int!) {
+            deleteTag(id: $id) {
+              id
+            }
+          }
+        `,
+        { id: tagToDelete.id },
+      );
+
+      setTags((currentTags) =>
+        currentTags.filter((tag) => tag.id !== tagToDelete.id),
+      );
+      setTodos((currentTodos) =>
+        currentTodos.map((todo) =>
+          todo.tagId === tagToDelete.id
+            ? { ...todo, tagId: null, tag: null }
+            : todo,
+        ),
+      );
+      setDraft((currentDraft) => ({
+        ...currentDraft,
+        tagId:
+          currentDraft.tagId === tagToDelete.id ? null : currentDraft.tagId,
+      }));
+      setTagToDelete(null);
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error ? requestError.message : 'Unable to delete tag',
       );
     } finally {
       setSaving(false);
@@ -222,11 +393,14 @@ export default function Home() {
 
       const remainingTodos = todos.filter((todo) => todo.id !== selectedTodo.id);
       setTodos(remainingTodos);
+      setIsDeleteModalOpen(false);
 
       if (remainingTodos[0]) {
         selectTodo(remainingTodos[0]);
       } else {
-        startAdd();
+        setIsAdding(false);
+        setSelectedId(null);
+        setDraft(EMPTY_DRAFT);
       }
     } catch (requestError) {
       setError(
@@ -237,332 +411,83 @@ export default function Home() {
     }
   }
 
-  const form = (
-    <form style={styles.form} onSubmit={isAdding ? handleCreate : (event) => event.preventDefault()}>
-      <input
-        placeholder="Todo title"
-        style={styles.input}
-        value={draft.title}
-        onChange={(event) =>
-          setDraft((currentDraft) => ({
-            ...currentDraft,
-            title: event.target.value,
-          }))
-        }
-      />
-
-      <textarea
-        placeholder="Todo description"
-        style={styles.textarea}
-        value={draft.description}
-        onChange={(event) =>
-          setDraft((currentDraft) => ({
-            ...currentDraft,
-            description: event.target.value,
-          }))
-        }
-      />
-
-      {!isAdding ? (
-        <label style={styles.checkboxRow}>
-          <input
-            checked={draft.completed}
-            style={styles.checkbox}
-            type="checkbox"
-            onChange={(event) =>
-              setDraft((currentDraft) => ({
-                ...currentDraft,
-                completed: event.target.checked,
-              }))
-            }
-          />
-          Completed
-        </label>
-      ) : null}
-
-      <div style={styles.actions}>
-        {isAdding ? (
-          <button disabled={saving} style={styles.primaryButton} type="submit">
-            Create
-          </button>
-        ) : (
-          <button
-            disabled={saving || !selectedTodo}
-            style={styles.primaryButton}
-            type="button"
-            onClick={handleUpdate}
-          >
-            Save
-          </button>
-        )}
-
-        {!isAdding ? (
-          <button
-            disabled={saving || !selectedTodo}
-            style={styles.deleteButton}
-            type="button"
-            onClick={handleDelete}
-          >
-            Delete
-          </button>
-        ) : null}
-      </div>
-    </form>
-  );
-
   return (
-    <main style={styles.page}>
-      <aside style={styles.sidebar}>
-        <h1 style={styles.logo}>
-          <span style={styles.logoMark}>+</span> fastodo
-        </h1>
+    <main className="min-h-screen bg-slate-200 p-4 text-slate-950">
+      <section className="mx-auto grid min-h-[calc(100vh-32px)] max-w-[1400px] grid-cols-1 overflow-hidden rounded-lg bg-slate-50 shadow-2xl shadow-slate-400/30 md:grid-cols-[280px_minmax(0,1fr)]">
+        <Sidebar />
 
-        <div style={styles.sidebarTitle}>
-          <span>My Todos</span>
-          <span>{todos.length}</span>
-        </div>
+        <section className="p-7">
+          <DashboardHeader
+            searchTerm={searchTerm}
+            onSearchChange={setSearchTerm}
+          />
+          <ActionBar
+            onAddTagClick={() => setIsAddingTag((currentValue) => !currentValue)}
+            onAddTaskClick={toggleAddTask}
+          />
 
-        <div style={styles.nav}>
-          {loading ? <p style={styles.mutedText}>Loading...</p> : null}
-
-          {!loading && todos.length === 0 ? (
-            <p style={styles.mutedText}>No todos yet</p>
+          {isAddingTag ? (
+            <TagManager
+              saving={saving}
+              tagName={tagName}
+              tags={tags}
+              onCreateTag={handleCreateTag}
+              onDeleteTagClick={setTagToDelete}
+              onTagNameChange={setTagName}
+            />
           ) : null}
 
-          {todos.map((todo) => {
-            const active = todo.id === selectedId;
+          {error ? (
+            <p className="mt-5 max-w-2xl rounded-lg bg-red-100 px-4 py-3 font-bold text-red-800">
+              {error}
+            </p>
+          ) : null}
 
-            return (
-              <button
-                key={todo.id}
-                style={{
-                  ...styles.navItem,
-                  ...(active ? styles.activeNavItem : null),
-                }}
-                type="button"
-                onClick={() => selectTodo(todo)}
-              >
-                <span style={styles.truncate}>{todo.title}</span>
-                <span style={styles.navStatus}>
-                  {todo.completed ? 'done' : 'open'}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </aside>
+          {isAdding || selectedTodo ? (
+            <TaskEditor
+              draft={draft}
+              isAdding={isAdding}
+              saving={saving}
+              selectedTodo={selectedTodo}
+              tags={tags}
+              onCreate={handleCreate}
+              onClose={closeTaskEditor}
+              onDeleteClick={() => setIsDeleteModalOpen(true)}
+              onDraftChange={setDraft}
+              onUpdate={handleUpdate}
+            />
+          ) : null}
 
-      <section style={styles.content}>
-        <div style={styles.topBar}>
-          <div>
-            <p style={styles.dateText}>Today</p>
-            <h2 style={styles.heading}>Good Afternoon.</h2>
-            <p style={styles.subheading}>What is your plan for today?</p>
-          </div>
+          <TaskBoard
+            activeView={activeView}
+            emptyText={emptyTaskText}
+            selectedId={selectedId}
+            taskViews={taskViews}
+            onSelectTodo={selectTodo}
+            onViewChange={setActiveView}
+          />
 
-          <button style={styles.primaryButton} type="button" onClick={startAdd}>
-            Add Todo
-          </button>
-        </div>
+          {isDeleteModalOpen && selectedTodo ? (
+            <ConfirmModal
+              disabled={saving}
+              message={`Are you sure you want to delete "${selectedTodo.title}"?`}
+              title="Delete task?"
+              onCancel={() => setIsDeleteModalOpen(false)}
+              onConfirm={handleDelete}
+            />
+          ) : null}
 
-        {error ? <p style={styles.error}>{error}</p> : null}
-
-        {isAdding ? form : null}
-        {!isAdding && selectedTodo ? form : null}
-
-        {!isAdding && !selectedTodo && !loading ? (
-          <div style={styles.emptyPanel}>
-            <p style={styles.kicker}>Nothing selected</p>
-            <p style={styles.mutedText}>Choose a todo from the left or add a new one.</p>
-          </div>
-        ) : null}
+          {tagToDelete ? (
+            <ConfirmModal
+              disabled={saving}
+              message={`Are you sure you want to delete "${tagToDelete.name}"? Tasks using this tag will keep the task but lose the tag.`}
+              title="Delete tag?"
+              onCancel={() => setTagToDelete(null)}
+              onConfirm={handleDeleteTag}
+            />
+          ) : null}
+        </section>
       </section>
     </main>
   );
 }
-
-const styles: Record<string, React.CSSProperties> = {
-  page: {
-    minHeight: '100vh',
-    display: 'grid',
-    gridTemplateColumns: '230px minmax(0, 1fr)',
-    background: '#101010',
-    color: '#f5f5f5',
-    fontFamily: 'Arial, Helvetica, sans-serif',
-  },
-  sidebar: {
-    background: '#1b1b1b',
-    borderRight: '1px solid #292929',
-    padding: 20,
-  },
-  logo: {
-    margin: 0,
-    fontSize: 22,
-    fontWeight: 900,
-  },
-  logoMark: {
-    color: '#f4c45f',
-  },
-  sidebarTitle: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    marginTop: 44,
-    color: '#d0d0d0',
-    fontSize: 14,
-    fontWeight: 800,
-  },
-  nav: {
-    display: 'grid',
-    gap: 8,
-    marginTop: 16,
-  },
-  navItem: {
-    minHeight: 42,
-    display: 'grid',
-    gridTemplateColumns: 'minmax(0, 1fr) auto',
-    gap: 12,
-    alignItems: 'center',
-    border: 0,
-    borderRadius: 6,
-    background: 'transparent',
-    color: '#cfcfcf',
-    cursor: 'pointer',
-    fontWeight: 700,
-    padding: '0 12px',
-    textAlign: 'left',
-  },
-  activeNavItem: {
-    background: '#f4c45f',
-    color: '#171717',
-  },
-  truncate: {
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-  },
-  navStatus: {
-    fontSize: 11,
-    textTransform: 'uppercase',
-  },
-  content: {
-    padding: '38px 48px',
-  },
-  topBar: {
-    display: 'flex',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 20,
-  },
-  dateText: {
-    margin: 0,
-    color: '#c8c8c8',
-    fontWeight: 900,
-  },
-  heading: {
-    margin: '8px 0 0',
-    color: '#eeeeee',
-    fontSize: 48,
-    lineHeight: 1,
-  },
-  subheading: {
-    margin: '4px 0 0',
-    color: '#888888',
-    fontSize: 30,
-    fontWeight: 900,
-  },
-  form: {
-    display: 'grid',
-    gap: 14,
-    maxWidth: 680,
-    marginTop: 34,
-  },
-  input: {
-    height: 48,
-    border: 0,
-    borderRadius: 6,
-    background: '#242424',
-    color: '#f5f5f5',
-    padding: '0 14px',
-    fontSize: 16,
-  },
-  textarea: {
-    minHeight: 160,
-    border: 0,
-    borderRadius: 6,
-    background: '#242424',
-    color: '#f5f5f5',
-    padding: 14,
-    fontSize: 16,
-    resize: 'vertical',
-  },
-  checkboxRow: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 10,
-    color: '#d0d0d0',
-    fontWeight: 700,
-  },
-  checkbox: {
-    appearance: 'none',
-    background: '#101010',
-    border: '1px solid #777777',
-    borderRadius: 4,
-    width: 18,
-    height: 18,
-    accentColor: '#f4c45f',
-  },
-  actions: {
-    display: 'flex',
-    gap: 10,
-    flexWrap: 'wrap',
-  },
-  primaryButton: {
-    minHeight: 42,
-    border: 0,
-    borderRadius: 6,
-    background: '#f4c45f',
-    color: '#171717',
-    cursor: 'pointer',
-    fontWeight: 900,
-    padding: '0 18px',
-  },
-  deleteButton: {
-    minHeight: 42,
-    border: 0,
-    borderRadius: 6,
-    background: '#d95a52',
-    color: '#ffffff',
-    cursor: 'pointer',
-    fontWeight: 900,
-    padding: '0 18px',
-  },
-  error: {
-    maxWidth: 680,
-    marginTop: 22,
-    border: '1px solid rgba(217, 90, 82, 0.45)',
-    borderRadius: 6,
-    background: 'rgba(217, 90, 82, 0.14)',
-    color: '#ffb6b0',
-    padding: '12px 14px',
-    fontWeight: 800,
-  },
-  emptyPanel: {
-    maxWidth: 680,
-    marginTop: 34,
-    borderRadius: 8,
-    background: '#202020',
-    padding: 24,
-  },
-  kicker: {
-    margin: 0,
-    color: '#f4c45f',
-    fontSize: 12,
-    fontWeight: 900,
-    textTransform: 'uppercase',
-  },
-  mutedText: {
-    margin: 0,
-    color: '#8f8f8f',
-    fontSize: 14,
-  },
-};
