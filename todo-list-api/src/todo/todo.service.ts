@@ -9,7 +9,7 @@ export class TodoService {
   findAll() {
     return this.prisma.todo.findMany({
       include: { tag: true },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: 'asc' },
     });
   }
 
